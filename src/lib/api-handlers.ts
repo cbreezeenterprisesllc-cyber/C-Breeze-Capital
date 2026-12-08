@@ -403,6 +403,40 @@ function checkConsumerAge(rawDob: unknown): { ok: true; dob: string } | { ok: fa
   return { ok: true, dob };
 }
 
+// Service-area gate: delivery is currently OREGON ONLY (relaunch launch state #1).
+// The customer's address is free text, so the check is intentionally biased:
+// an explicit Oregon marker (OR / Oregon) always passes, and a confident
+// out-of-state marker (another state's abbreviation or full name) is refused.
+// Ambiguous addresses (no state given) pass — dispatch would catch those, and
+// a false refusal at the door is worse than an honest order we can serve.
+const OUT_OF_STATE_TOKENS = [
+  "AK","AZ","AR","CA","CO","CT","DE","FL","GA","HI","ID","IL","IN","IA","KS","KY",
+  "LA","ME","MD","MA","MI","MN","MS","MO","MT","NE","NV","NH","NJ","NM","NY","NC",
+  "ND","OH","OK","PA","RI","SC","SD","TN","TX","UT","VT","VA","WA","WV","WI","WY","DC",
+];
+const OUT_OF_STATE_NAMES = [
+  "alabama","alaska","arizona","arkansas","california","colorado","connecticut","delaware",
+  "florida","georgia","hawaii","idaho","illinois","indiana","iowa","kansas","kentucky",
+  "louisiana","maine","maryland","massachusetts","michigan","minnesota","mississippi",
+  "missouri","montana","nebraska","nevada","new hampshire","new jersey","new mexico",
+  "new york","north carolina","north dakota","ohio","oklahoma","pennsylvania",
+  "rhode island","south carolina","south dakota","tennessee","texas","utah","vermont",
+  "virginia","washington","west virginia","wisconsin","wyoming","district of columbia",
+];
+const SERVICE_AREA_MESSAGE =
+  "We're not in your area yet — GreenExpress delivery is currently Oregon only while we launch. " +
+  "If your address is in Oregon, please include your city and state (for example: Portland, OR).";
+
+export function addressOutsideServiceArea(address: string): boolean {
+  const a = address.trim();
+  if (/\bOR\b/.test(a) || /oregon/i.test(a)) return false; // explicit Oregon always passes
+  for (const t of OUT_OF_STATE_TOKENS) {
+    if (new RegExp(`\\b${t}\\b`).test(a)) return true;
+  }
+  const lower = a.toLowerCase();
+  return OUT_OF_STATE_NAMES.some((n) => lower.includes(n));
+}
+
 // POST /api/orders
 export function handleCreateOrder(body: Record<string, unknown>): Response {
   const { tenantId, customerId, items, deliveryAddress, deliveryNotes, deliveryFee, tax, tip, fulfillmentType, pickupVehicle, pickupNotes, scheduledDeliveryAt } = body as Record<string, unknown>;
@@ -424,6 +458,11 @@ export function handleCreateOrder(body: Record<string, unknown>): Response {
   }
   if (fulfillment === "delivery" && !deliveryAddress) {
     return error("A delivery address is required for delivery orders");
+  }
+  // Service-area gate: refuse confident out-of-state delivery addresses before
+  // anything is written. See the helper above for the pass/refuse bias.
+  if (fulfillment === "delivery" && addressOutsideServiceArea(String(deliveryAddress))) {
+    return error(SERVICE_AREA_MESSAGE, 403);
   }
   // 21+ gate: no order exists without a self-attested date of birth the server
   // has checked. Under-21 is refused here, before anything is written.
